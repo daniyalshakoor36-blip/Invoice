@@ -1,0 +1,545 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(ownerId) {
+      return isSignedIn() && request.auth.uid == ownerId;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'daniyalshakoor36@gmail.com'
+      );
+    }
+
+    function isCurrency(c) {
+      return c in ['USD', 'EUR', 'GBP', 'PKR', 'AED', 'SAR', 'INR', 'CAD', 'AUD'];
+    }
+
+    function isPaymentMethod(m) {
+      return m in ['bank_transfer', 'paypal', 'stripe', 'wise', 'cash', 'other'];
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isOptNumber(data, key) {
+      return !(key in data) || data[key] is number;
+    }
+
+    // Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'plan', 'status', 'defaultCurrency', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'plan', 'status', 'defaultCurrency', 'defaultPaymentTerms', 'invoiceNumberFormat', 'defaultNotes', 'activeBusinessId', 'theme', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() <= 120
+        && isOptString(data, 'photoURL', 600)
+        && data.role in ['user', 'admin']
+        && data.plan in ['free', 'pro', 'business']
+        && data.status in ['active', 'suspended']
+        && isCurrency(data.defaultCurrency)
+        && isOptString(data, 'defaultPaymentTerms', 60)
+        && isOptString(data, 'invoiceNumberFormat', 40)
+        && isOptString(data, 'defaultNotes', 1000)
+        && isOptString(data, 'activeBusinessId', 128)
+        && (!('theme' in data) || data.theme in ['light', 'dark'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBusiness(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'defaultCurrency', 'invoicePrefix', 'nextSequence', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'address', 'email', 'phone', 'website', 'taxNumber', 'logoDataUrl', 'defaultCurrency', 'invoicePrefix', 'nextSequence', 'defaultPaymentTerms', 'defaultNotes', 'bankDetails', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && isOptString(data, 'address', 400)
+        && isOptString(data, 'email', 200)
+        && isOptString(data, 'phone', 60)
+        && isOptString(data, 'website', 200)
+        && isOptString(data, 'taxNumber', 80)
+        && isOptString(data, 'logoDataUrl', 120000)
+        && isCurrency(data.defaultCurrency)
+        && data.invoicePrefix is string && data.invoicePrefix.size() >= 1 && data.invoicePrefix.size() <= 24
+        && data.nextSequence is number && data.nextSequence >= 1 && data.nextSequence <= 9999999
+        && isOptString(data, 'defaultPaymentTerms', 60)
+        && isOptString(data, 'defaultNotes', 1000)
+        && isOptString(data, 'bankDetails', 800)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'companyName', 'email', 'phone', 'billingAddress', 'shippingAddress', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && isOptString(data, 'companyName', 140)
+        && isOptString(data, 'email', 200)
+        && isOptString(data, 'phone', 60)
+        && isOptString(data, 'billingAddress', 400)
+        && isOptString(data, 'shippingAddress', 400)
+        && isOptString(data, 'notes', 800)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoiceItems(items) {
+      return items is list
+        && items.size() <= 50
+        && (items.size() == 0 || (
+          items[0] is map
+          && items[0].keys().hasAll(['id', 'name', 'quantity', 'unitPrice', 'discountPercent', 'taxPercent'])
+          && items[0].name is string && items[0].name.size() <= 200
+          && items[0].quantity is number && items[0].quantity >= 0
+          && items[0].unitPrice is number && items[0].unitPrice >= 0
+        ));
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['ownerId', 'businessId', 'invoiceNumber', 'invoiceNumberKey', 'status', 'currency', 'issueDate', 'dueDate', 'templateId', 'items', 'subtotal', 'discountTotal', 'taxTotal', 'grandTotal', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'businessId', 'invoiceNumber', 'invoiceNumberKey', 'status', 'currency',
+          'issueDate', 'dueDate', 'paymentTerms', 'poNumber', 'customerId',
+          'businessSnapshot', 'customerSnapshot', 'items',
+          'templateId', 'accentColor', 'fontFamily', 'visibility',
+          'subtotal', 'discountTotal', 'taxTotal', 'grandTotal',
+          'paymentMethod', 'paymentInstructions', 'bankDetails',
+          'notes', 'terms', 'signatureName',
+          'recurringEnabled', 'recurringFrequency', 'reminderEnabled',
+          'shareId', 'paidAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.businessId is string && data.businessId.size() <= 128 && data.businessId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 48
+        && data.invoiceNumberKey is string && data.invoiceNumberKey.size() >= 1 && data.invoiceNumberKey.size() <= 180
+        && data.status in ['draft', 'unpaid', 'paid', 'overdue']
+        && isCurrency(data.currency)
+        && data.issueDate is string && data.issueDate.size() <= 20
+        && data.dueDate is string && data.dueDate.size() <= 20
+        && isOptString(data, 'paymentTerms', 60)
+        && isOptString(data, 'poNumber', 60)
+        && isOptString(data, 'customerId', 128)
+        && (!('businessSnapshot' in data) || data.businessSnapshot is map)
+        && (!('customerSnapshot' in data) || data.customerSnapshot is map)
+        && isValidInvoiceItems(data.items)
+        && data.templateId is string && data.templateId.size() >= 1 && data.templateId.size() <= 60
+        && isOptString(data, 'accentColor', 20)
+        && isOptString(data, 'fontFamily', 40)
+        && (!('visibility' in data) || data.visibility is map)
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discountTotal is number && data.discountTotal >= 0
+        && data.taxTotal is number && data.taxTotal >= 0
+        && data.grandTotal is number && data.grandTotal >= 0
+        && (!('paymentMethod' in data) || isPaymentMethod(data.paymentMethod))
+        && isOptString(data, 'paymentInstructions', 1000)
+        && isOptString(data, 'bankDetails', 1000)
+        && isOptString(data, 'notes', 1500)
+        && isOptString(data, 'terms', 1500)
+        && isOptString(data, 'signatureName', 120)
+        && isOptBool(data, 'recurringEnabled')
+        && (!('recurringFrequency' in data) || data.recurringFrequency in ['none', 'weekly', 'monthly', 'quarterly', 'yearly'])
+        && isOptBool(data, 'reminderEnabled')
+        && isOptString(data, 'shareId', 128)
+        && isOptString(data, 'paidAt', 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNumberLock(data) {
+      return data.keys().hasAll(['ownerId', 'businessId', 'invoiceId', 'invoiceNumber', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'businessId', 'invoiceId', 'invoiceNumber', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.businessId is string && data.businessId.size() <= 128 && data.businessId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.invoiceId is string && data.invoiceId.size() <= 128 && data.invoiceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 48
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPaymentRecord(data, invoiceId) {
+      return data.keys().hasAll(['ownerId', 'invoiceId', 'amount', 'currency', 'method', 'paidDate', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'invoiceId', 'amount', 'currency', 'method', 'reference', 'paidDate', 'notes', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.invoiceId is string && data.invoiceId == invoiceId
+        && data.amount is number && data.amount > 0
+        && isCurrency(data.currency)
+        && isPaymentMethod(data.method)
+        && isOptString(data, 'reference', 120)
+        && data.paidDate is string && data.paidDate.size() <= 20
+        && isOptString(data, 'notes', 500)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSharedInvoice(data) {
+      return data.keys().hasAll(['ownerId', 'invoiceId', 'invoiceNumber', 'status', 'currency', 'issueDate', 'dueDate', 'templateId', 'items', 'subtotal', 'discountTotal', 'taxTotal', 'grandTotal', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'invoiceId', 'invoiceNumber', 'status', 'currency',
+          'issueDate', 'dueDate', 'paymentTerms', 'poNumber',
+          'businessSnapshot', 'customerSnapshot', 'items',
+          'templateId', 'accentColor', 'fontFamily', 'visibility',
+          'subtotal', 'discountTotal', 'taxTotal', 'grandTotal',
+          'paymentMethod', 'paymentInstructions', 'bankDetails',
+          'notes', 'terms', 'signatureName', 'paidAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.invoiceId is string && data.invoiceId.size() <= 128
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 48
+        && data.status in ['draft', 'unpaid', 'paid', 'overdue']
+        && isCurrency(data.currency)
+        && data.issueDate is string && data.issueDate.size() <= 20
+        && data.dueDate is string && data.dueDate.size() <= 20
+        && isOptString(data, 'paymentTerms', 60)
+        && isOptString(data, 'poNumber', 60)
+        && (!('businessSnapshot' in data) || data.businessSnapshot is map)
+        && (!('customerSnapshot' in data) || data.customerSnapshot is map)
+        && isValidInvoiceItems(data.items)
+        && data.templateId is string && data.templateId.size() <= 60
+        && isOptString(data, 'accentColor', 20)
+        && isOptString(data, 'fontFamily', 40)
+        && (!('visibility' in data) || data.visibility is map)
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discountTotal is number && data.discountTotal >= 0
+        && data.taxTotal is number && data.taxTotal >= 0
+        && data.grandTotal is number && data.grandTotal >= 0
+        && (!('paymentMethod' in data) || isPaymentMethod(data.paymentMethod))
+        && isOptString(data, 'paymentInstructions', 1000)
+        && isOptString(data, 'bankDetails', 1000)
+        && isOptString(data, 'notes', 1500)
+        && isOptString(data, 'terms', 1500)
+        && isOptString(data, 'signatureName', 120)
+        && isOptString(data, 'paidAt', 40)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'category', 'amount', 'currency', 'expenseDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'businessId', 'title', 'category', 'vendor', 'amount', 'currency', 'expenseDate', 'notes', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isOptString(data, 'businessId', 128)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && isOptString(data, 'vendor', 120)
+        && data.amount is number && data.amount >= 0
+        && isCurrency(data.currency)
+        && data.expenseDate is string && data.expenseDate.size() <= 20
+        && isOptString(data, 'notes', 600)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTemplateSetting(data, templateId) {
+      return data.keys().hasAll(['id', 'name', 'tier', 'enabled', 'sortOrder', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'tier', 'enabled', 'description', 'sortOrder', 'updatedAt'])
+        && data.id is string && data.id == templateId && data.id.size() <= 60
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.tier in ['free', 'pro', 'business']
+        && data.enabled is bool
+        && isOptString(data, 'description', 240)
+        && isOptNumber(data, 'sortOrder')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportRequest(data) {
+      return data.keys().hasAll(['ownerId', 'userEmail', 'subject', 'message', 'category', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'userEmail', 'subject', 'message', 'category', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.userEmail is string && data.userEmail.size() <= 200
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 160
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 2000
+        && data.category in ['support', 'billing', 'upgrade', 'feature']
+        && data.status in ['open', 'in_review', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['actorUid', 'action', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'actorEmail', 'action', 'summary', 'createdAt'])
+        && data.actorUid is string && data.actorUid.size() <= 128 && data.actorUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && isOptString(data, 'actorEmail', 200)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 80
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    // 1. User profiles
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().role == 'user'
+        && incoming().plan == 'free'
+        && incoming().status == 'active';
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'plan', 'status', 'displayName', 'defaultCurrency', 'defaultPaymentTerms', 'invoiceNumberFormat', 'defaultNotes', 'activeBusinessId', 'theme', 'photoURL', 'updatedAt'])) ||
+          (isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().plan == existing().plan
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'defaultCurrency', 'defaultPaymentTerms', 'invoiceNumberFormat', 'defaultNotes', 'activeBusinessId', 'theme', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 2. Trusted Admin UID Registry
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // 3. Business Profiles
+    match /businesses/{businessId} {
+      allow get: if isValidId(businessId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'address', 'email', 'phone', 'website', 'taxNumber', 'logoDataUrl',
+            'defaultCurrency', 'invoicePrefix', 'nextSequence', 'defaultPaymentTerms',
+            'defaultNotes', 'bankDetails', 'updatedAt'
+          ]))
+        );
+      allow delete: if isVerified() && isValidId(businessId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // 4. Customers
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(customerId)
+        && isValidCustomer(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(customerId)
+        && isValidCustomer(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'companyName', 'email', 'phone', 'billingAddress', 'shippingAddress', 'notes', 'updatedAt'
+          ]))
+        );
+      allow delete: if isVerified() && isValidId(customerId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // 5. Invoices + Payments subcollection
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/businesses/$(incoming().businessId))
+        && get(/databases/$(database)/documents/businesses/$(incoming().businessId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified()
+        && isValidId(invoiceId)
+        && isValidInvoice(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().businessId == existing().businessId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'invoiceNumber', 'invoiceNumberKey', 'status', 'currency', 'issueDate', 'dueDate',
+            'paymentTerms', 'poNumber', 'customerId', 'businessSnapshot', 'customerSnapshot',
+            'items', 'templateId', 'accentColor', 'fontFamily', 'visibility',
+            'subtotal', 'discountTotal', 'taxTotal', 'grandTotal',
+            'paymentMethod', 'paymentInstructions', 'bankDetails', 'notes', 'terms',
+            'signatureName', 'recurringEnabled', 'recurringFrequency', 'reminderEnabled',
+            'shareId', 'paidAt', 'updatedAt'
+          ]))
+        );
+      allow delete: if isVerified() && isValidId(invoiceId) && (isOwner(existing().ownerId) || isAdmin());
+
+      match /payments/{paymentId} {
+        allow get: if isValidId(invoiceId) && isValidId(paymentId) && (
+          isAdmin() ||
+          (isSignedIn() && get(/databases/$(database)/documents/invoices/$(invoiceId)).data.ownerId == request.auth.uid)
+        );
+        allow list: if isValidId(invoiceId) && isSignedIn() && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/invoices/$(invoiceId)).data.ownerId == request.auth.uid
+        );
+        allow create: if isVerified()
+          && isValidId(invoiceId)
+          && isValidId(paymentId)
+          && isValidPaymentRecord(incoming(), invoiceId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/invoices/$(invoiceId))
+          && get(/databases/$(database)/documents/invoices/$(invoiceId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(invoiceId) && isValidId(paymentId) && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/invoices/$(invoiceId)).data.ownerId == request.auth.uid
+        );
+      }
+    }
+
+    // 6. Per-business Invoice Number Uniqueness Locks
+    match /businessInvoiceNumbers/{lockId} {
+      allow get: if isValidId(lockId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(lockId)
+        && isValidNumberLock(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(lockId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // 7. Public Read-Only Shared Invoice Snapshots
+    match /sharedInvoices/{shareId} {
+      allow get: if isValidId(shareId) && shareId.size() >= 16;
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(shareId)
+        && shareId.size() >= 16
+        && isValidSharedInvoice(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(shareId)
+        && isValidSharedInvoice(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().invoiceId == existing().invoiceId
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().ownerId) || isAdmin());
+      allow delete: if isVerified() && isValidId(shareId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // 8. Expenses
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(expenseId)
+        && isValidExpense(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(expenseId)
+        && isValidExpense(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(existing().ownerId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'businessId', 'title', 'category', 'vendor', 'amount', 'currency', 'expenseDate', 'notes', 'updatedAt'
+          ]))
+        );
+      allow delete: if isVerified() && isValidId(expenseId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // 9. Admin-managed Templates Catalog
+    match /templates/{templateId} {
+      allow get: if isValidId(templateId);
+      allow list: if true;
+      allow create, update: if isAdmin()
+        && isValidId(templateId)
+        && isValidTemplateSetting(incoming(), templateId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(templateId);
+    }
+
+    // 10. Support & Upgrade Requests
+    match /supportRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isOwner(existing().ownerId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(requestId)
+        && isValidSupportRequest(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(requestId)
+        && isValidSupportRequest(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // 11. System Activity Logs
+    match /activityLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(logId)
+        && isValidActivityLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if isAdmin() && isValidId(logId);
+    }
+  }
+}

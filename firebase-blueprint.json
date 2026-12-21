@@ -1,0 +1,265 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile, settings, and plan metadata owned by a single user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 600 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "plan": { "type": "string", "enum": ["free", "pro", "business"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "defaultCurrency": { "type": "string", "enum": ["USD", "EUR", "GBP", "PKR", "AED", "SAR", "INR", "CAD", "AUD"] },
+        "defaultPaymentTerms": { "type": "string", "maxLength": 60 },
+        "invoiceNumberFormat": { "type": "string", "maxLength": 40 },
+        "defaultNotes": { "type": "string", "maxLength": 1000 },
+        "activeBusinessId": { "type": "string", "maxLength": 128 },
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "plan", "status", "defaultCurrency", "createdAt", "updatedAt"]
+    },
+    "BusinessProfile": {
+      "title": "BusinessProfile",
+      "description": "Business identity, contact details, tax number, and logo for invoicing.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "address": { "type": "string", "maxLength": 400 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "website": { "type": "string", "maxLength": 200 },
+        "taxNumber": { "type": "string", "maxLength": 80 },
+        "logoDataUrl": { "type": "string", "maxLength": 120000 },
+        "defaultCurrency": { "type": "string", "enum": ["USD", "EUR", "GBP", "PKR", "AED", "SAR", "INR", "CAD", "AUD"] },
+        "invoicePrefix": { "type": "string", "maxLength": 24 },
+        "nextSequence": { "type": "number" },
+        "defaultPaymentTerms": { "type": "string", "maxLength": 60 },
+        "defaultNotes": { "type": "string", "maxLength": 1000 },
+        "bankDetails": { "type": "string", "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "defaultCurrency", "invoicePrefix", "nextSequence", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Client billing and contact record scoped to the owning user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "companyName": { "type": "string", "maxLength": 140 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "billingAddress": { "type": "string", "maxLength": 400 },
+        "shippingAddress": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 800 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Invoice document with snapshots, bounded line items, totals, and template configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "invoiceNumberKey": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "status": { "type": "string", "enum": ["draft", "unpaid", "paid", "overdue"] },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "PKR", "AED", "SAR", "INR", "CAD", "AUD"] },
+        "issueDate": { "type": "string", "maxLength": 20 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "paymentTerms": { "type": "string", "maxLength": 60 },
+        "poNumber": { "type": "string", "maxLength": 60 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "templateId": { "type": "string", "maxLength": 60 },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "fontFamily": { "type": "string", "maxLength": 40 },
+        "subtotal": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "taxTotal": { "type": "number" },
+        "grandTotal": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["bank_transfer", "paypal", "stripe", "wise", "cash", "other"] },
+        "paymentInstructions": { "type": "string", "maxLength": 1000 },
+        "bankDetails": { "type": "string", "maxLength": 1000 },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "terms": { "type": "string", "maxLength": 1500 },
+        "signatureName": { "type": "string", "maxLength": 120 },
+        "recurringEnabled": { "type": "boolean" },
+        "recurringFrequency": { "type": "string", "enum": ["none", "weekly", "monthly", "quarterly", "yearly"] },
+        "reminderEnabled": { "type": "boolean" },
+        "shareId": { "type": "string", "maxLength": 128 },
+        "paidAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "invoiceNumber", "invoiceNumberKey", "status", "currency", "issueDate", "dueDate", "templateId", "subtotal", "taxTotal", "grandTotal", "createdAt", "updatedAt"]
+    },
+    "InvoiceNumberLock": {
+      "title": "InvoiceNumberLock",
+      "description": "Uniqueness lock document ensuring no duplicate invoice numbers per business.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "invoiceId", "invoiceNumber", "createdAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Recorded payment entry belonging to a parent invoice.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "PKR", "AED", "SAR", "INR", "CAD", "AUD"] },
+        "method": { "type": "string", "enum": ["bank_transfer", "paypal", "stripe", "wise", "cash", "other"] },
+        "reference": { "type": "string", "maxLength": 120 },
+        "paidDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "invoiceId", "amount", "currency", "method", "paidDate", "createdAt"]
+    },
+    "SharedInvoice": {
+      "title": "SharedInvoice",
+      "description": "Public read-only snapshot of an invoice accessible only via unguessable shareId.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "PKR", "AED", "SAR", "INR", "CAD", "AUD"] },
+        "grandTotal": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "invoiceId", "invoiceNumber", "currency", "grandTotal", "updatedAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Business expense entry tracked by the owning user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 60 },
+        "vendor": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "EUR", "GBP", "PKR", "AED", "SAR", "INR", "CAD", "AUD"] },
+        "expenseDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "category", "amount", "currency", "expenseDate", "createdAt", "updatedAt"]
+    },
+    "TemplateSetting": {
+      "title": "TemplateSetting",
+      "description": "Admin-managed invoice template availability and tier configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 60, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "tier": { "type": "string", "enum": ["free", "pro", "business"] },
+        "enabled": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 240 },
+        "sortOrder": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "tier", "enabled", "sortOrder", "updatedAt"]
+    },
+    "SupportRequest": {
+      "title": "SupportRequest",
+      "description": "User support tickets and plan upgrade requests managed by admins.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 200 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "category": { "type": "string", "enum": ["support", "billing", "upgrade", "feature"] },
+        "status": { "type": "string", "enum": ["open", "in_review", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "userEmail", "subject", "message", "category", "status", "createdAt", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Audit log of user and admin actions for platform administration.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "action", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles and preferences."
+    },
+    "/admins/{adminId}": {
+      "schema": "string",
+      "description": "Trusted administrator UID registry."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/BusinessProfile" },
+      "description": "Business profiles owned by users."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer directory entries owned by users."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "User-owned invoices."
+    },
+    "/invoices/{invoiceId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Verified manual payment records under a parent invoice."
+    },
+    "/businessInvoiceNumbers/{lockId}": {
+      "schema": { "$ref": "#/entities/InvoiceNumberLock" },
+      "description": "Per-business invoice number uniqueness locks."
+    },
+    "/sharedInvoices/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedInvoice" },
+      "description": "Read-only public snapshots referenced by unguessable share IDs."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "User-owned business expense entries."
+    },
+    "/templates/{templateId}": {
+      "schema": { "$ref": "#/entities/TemplateSetting" },
+      "description": "Admin-managed invoice template availability settings."
+    },
+    "/supportRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/SupportRequest" },
+      "description": "Support tickets and upgrade inquiries."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "System audit trail readable by admins."
+    }
+  }
+}

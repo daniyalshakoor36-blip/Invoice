@@ -1,0 +1,6 @@
+{
+  "name": "Invoicely Pro",
+  "description": "Create, customize, download, print, and share professional invoices in seconds with real-time previews, 10 A4 templates, multi-currency support, and cloud persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -17,6 +17,7 @@ import {
   adminUpdateSupportStatus,
   adminUpdateUser,
 } from '../lib/firestoreService';
+import { apiUrl } from '../lib/api';
 import { useToast } from './Toast';
 
 interface AdminPanelViewProps {
@@ -59,9 +60,10 @@ async function safeJsonRequest<T = Record<string, unknown>>(
   url: string,
   init?: RequestInit
 ): Promise<ApiResult<T>> {
+  const targetUrl = apiUrl(url);
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await fetch(targetUrl, {
       ...init,
       cache: 'no-store',
       headers: {
@@ -75,7 +77,7 @@ async function safeJsonRequest<T = Record<string, unknown>>(
       ok: false,
       status: 0,
       data: null,
-      error: `Unable to reach the server API${detail}. Please check that the backend server is running and try again.`,
+      error: `Unable to reach the server API at ${targetUrl}${detail}. Please check that the backend server is running and try again.`,
     };
   }
 
@@ -97,14 +99,14 @@ async function safeJsonRequest<T = Record<string, unknown>>(
         ok: false,
         status: res.status,
         data: null,
-        error: `Admin API endpoint (${url}) returned HTML instead of JSON (HTTP ${res.status}). Ensure the Node.js server is deployed and running.`,
+        error: `Admin API endpoint (${targetUrl}) returned HTML instead of JSON (HTTP ${res.status}). Ensure the Node.js server is deployed and running.`,
       };
     }
     return {
       ok: false,
       status: res.status,
       data: null,
-      error: `Unexpected server response from ${url} (HTTP ${res.status}). Please try again.`,
+      error: `Unexpected server response from ${targetUrl} (HTTP ${res.status}). Please try again.`,
     };
   }
 
@@ -112,7 +114,7 @@ async function safeJsonRequest<T = Record<string, unknown>>(
     ok: res.ok,
     status: res.status,
     data: parsed,
-    error: !res.ok ? extractApiError(parsed, url, res.status) : null,
+    error: !res.ok ? extractApiError(parsed, targetUrl, res.status) : null,
   };
 }
 

@@ -25,19 +25,30 @@ const app = express();
 const PORT = Number(getCliArg('--port') || process.env.PORT || 3000);
 const HOST = getCliArg('--host') || process.env.HOST || '0.0.0.0';
 
-let configuredAppOrigin: string | null = null;
+const allowedOrigins = new Set<string>();
 if (process.env.APP_URL) {
   try {
-    configuredAppOrigin = new URL(process.env.APP_URL).origin;
+    allowedOrigins.add(new URL(process.env.APP_URL).origin);
   } catch {
-    configuredAppOrigin = null;
+    // Ignore malformed APP_URL
+  }
+}
+if (process.env.ALLOWED_ORIGINS) {
+  for (const rawOrigin of process.env.ALLOWED_ORIGINS.split(',')) {
+    const trimmed = rawOrigin.trim();
+    if (!trimmed) continue;
+    try {
+      allowedOrigins.add(new URL(trimmed).origin);
+    } catch {
+      // Ignore malformed origin entries
+    }
   }
 }
 
 app.set('trust proxy', 1);
 
 function isAllowedOrigin(origin: string, req: Request): boolean {
-  if (configuredAppOrigin && origin === configuredAppOrigin) return true;
+  if (allowedOrigins.has(origin)) return true;
   try {
     const parsedOrigin = new URL(origin);
     const reqHost = req.get('host');

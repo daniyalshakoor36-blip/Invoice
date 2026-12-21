@@ -12,6 +12,7 @@ import {
 import { Invoice } from '../types';
 import { formatCurrency } from '../lib/calculations';
 import { publishSharedInvoice } from '../lib/firestoreService';
+import { apiUrl } from '../lib/api';
 import { useToast } from './Toast';
 
 interface ShareModalProps {
@@ -62,7 +63,7 @@ export function ShareModal({
     } else {
       setShareUrl('');
     }
-    fetch('/api/email-status')
+    fetch(apiUrl('/api/email-status'))
       .then((r) => r.json())
       .then((d) => setSmtpConfigured(Boolean(d.configured)))
       .catch(() => setSmtpConfigured(false));
@@ -132,7 +133,7 @@ export function ShareModal({
           // proceed without link
         }
       }
-      const res = await fetch('/api/send-invoice-email', {
+      const res = await fetch(apiUrl('/api/send-invoice-email'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

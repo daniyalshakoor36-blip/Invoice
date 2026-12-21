@@ -26,6 +26,79 @@ interface AdminPanelViewProps {
   onAdminTokenChange: (token: string | null) => void;
 }
 
+interface ApiResult<T = Record<string, unknown>> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  error: string | null;
+}
+
+async function safeJsonRequest<T = Record<string, unknown>>(
+  url: string,
+  init?: RequestInit
+): Promise<ApiResult<T>> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        ...(init?.headers || {}),
+      },
+    });
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: `Unable to reach the server API${detail}. Please check that the backend server is running and try again.`,
+    };
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  const text = await res.text();
+  let parsed: T | null = null;
+
+  if (text && (contentType.includes('application/json') || text.trim().startsWith('{'))) {
+    try {
+      parsed = JSON.parse(text) as T;
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!parsed) {
+    if (contentType.includes('text/html') || text.trim().startsWith('<!doctype') || text.trim().startsWith('<html')) {
+      return {
+        ok: false,
+        status: res.status,
+        data: null,
+        error: `Admin API endpoint (${url}) returned HTML instead of JSON (HTTP ${res.status}). Ensure the Node.js server is deployed and running.`,
+      };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      data: null,
+      error: `Unexpected server response (HTTP ${res.status}). Please try again.`,
+    };
+  }
+
+  const maybeError = (parsed as { error?: unknown }).error;
+  return {
+    ok: res.ok,
+    status: res.status,
+    data: parsed,
+    error: !res.ok
+      ? typeof maybeError === 'string' && maybeError.trim()
+        ? maybeError
+        : `Request failed (HTTP ${res.status}).`
+      : null,
+  };
+}
+
 export function AdminPanelView({
   templates,
   onTemplatesChanged,
@@ -34,7 +107,9 @@ export function AdminPanelView({
 }: AdminPanelViewProps) {
   const { notify } = useToast();
   const [gateLoading, setGateLoading] = useState(true);
+  const [statusError, setStatusError] = useState('');
   const [configured, setConfigured] = useState<boolean>(false);
+  const [passcodeSource, setPasscodeSource] = useState<'env' | 'claimed' | 'none'>('none');
   const [unlocked, setUnlocked] = useState<boolean>(false);
   const [passcodeInput, setPasscodeInput] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
@@ -48,31 +123,34 @@ export function AdminPanelView({
   const [requests, setRequests] = useState<SupportRequest[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
 
+  const checkStatus = async () => {
+    setGateLoading(true);
+    setStatusError('');
+    const result = await safeJsonRequest<{
+      configured?: boolean;
+      source?: 'env' | 'claimed' | 'none';
+      unlocked?: boolean;
+    }>('/api/admin/status', {
+      headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
+    });
+
+    if (!result.ok || !result.data) {
+      setStatusError(result.error || 'Unable to verify admin security status.');
+      setGateLoading(false);
+      return;
+    }
+
+    setConfigured(Boolean(result.data.configured));
+    setPasscodeSource(result.data.source || (result.data.configured ? 'env' : 'none'));
+    setUnlocked(Boolean(result.data.unlocked));
+    if (!result.data.unlocked && adminToken) {
+      onAdminTokenChange(null);
+    }
+    setGateLoading(false);
+  };
+
   useEffect(() => {
-    let active = true;
-    const checkStatus = async () => {
-      setGateLoading(true);
-      try {
-        const res = await fetch('/api/admin/status', {
-          headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
-        });
-        const data = await res.json();
-        if (!active) return;
-        setConfigured(Boolean(data.configured));
-        setUnlocked(Boolean(data.unlocked));
-        if (!data.unlocked && adminToken) {
-          onAdminTokenChange(null);
-        }
-      } catch {
-        if (active) setAuthError('Unable to reach server to verify admin passcode.');
-      } finally {
-        if (active) setGateLoading(false);
-      }
-    };
     checkStatus();
-    return () => {
-      active = false;
-    };
   }, [adminToken]);
 
   const loadAll = async () => {
@@ -115,24 +193,37 @@ export function AdminPanelView({
     }
     setAuthSubmitting(true);
     try {
-      const res = await fetch('/api/admin/claim', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: trimmed }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Could not save passcode.');
+      const result = await safeJsonRequest<{ ok?: boolean; token?: string; code?: string; error?: string }>(
+        '/api/admin/claim',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passcode: trimmed }),
+        }
+      );
+
+      if (result.status === 409) {
+        // Server already has a passcode configured — switch to unlock form cleanly
+        setPasscodeInput('');
+        setConfirmPasscode('');
+        setConfigured(true);
+        setAuthError(result.error || 'Admin passcode is already configured. Please enter it below to unlock.');
+        await checkStatus();
         return;
       }
+
+      if (!result.ok || !result.data?.token) {
+        setAuthError(result.error || 'Could not save admin passcode.');
+        return;
+      }
+
       setPasscodeInput('');
       setConfirmPasscode('');
       setConfigured(true);
+      setPasscodeSource('claimed');
       setUnlocked(true);
-      onAdminTokenChange(data.token);
+      onAdminTokenChange(result.data.token);
       notify('Admin panel passcode saved and unlocked.', 'success');
-    } catch {
-      setAuthError('Network error while setting admin passcode.');
     } finally {
       setAuthSubmitting(false);
     }
@@ -141,28 +232,38 @@ export function AdminPanelView({
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    if (!passcodeInput.trim()) {
+    const trimmed = passcodeInput.trim();
+    if (!trimmed) {
       setAuthError('Please enter your admin passcode.');
       return;
     }
     setAuthSubmitting(true);
     try {
-      const res = await fetch('/api/admin/unlock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcodeInput.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'Incorrect passcode.');
+      const result = await safeJsonRequest<{ ok?: boolean; token?: string; code?: string; error?: string }>(
+        '/api/admin/unlock',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passcode: trimmed }),
+        }
+      );
+
+      if (result.data?.code === 'NOT_CONFIGURED') {
+        setConfigured(false);
+        setPasscodeSource('none');
+        setAuthError('No admin passcode is set yet. Please create one now.');
         return;
       }
+
+      if (!result.ok || !result.data?.token) {
+        setAuthError(result.error || 'Incorrect passcode.');
+        return;
+      }
+
       setPasscodeInput('');
       setUnlocked(true);
-      onAdminTokenChange(data.token);
+      onAdminTokenChange(result.data.token);
       notify('Admin panel unlocked.', 'success');
-    } catch {
-      setAuthError('Network error while verifying passcode.');
     } finally {
       setAuthSubmitting(false);
     }
@@ -171,7 +272,7 @@ export function AdminPanelView({
   const handleLock = async () => {
     try {
       if (adminToken) {
-        await fetch('/api/admin/lock', {
+        await safeJsonRequest('/api/admin/lock', {
           method: 'POST',
           headers: { Authorization: `Bearer ${adminToken}` },
         });
@@ -224,6 +325,31 @@ export function AdminPanelView({
     );
   }
 
+  if (statusError && !unlocked) {
+    return (
+      <div className="min-h-[460px] flex items-center justify-center py-8 px-4">
+        <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 shadow-sm text-center">
+          <div className="w-12 h-12 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center mx-auto mb-5">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white mb-2">
+            Unable to Connect to Admin Service
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 mb-6 leading-relaxed break-words">
+            {statusError}
+          </p>
+          <button
+            onClick={checkStatus}
+            className="inline-flex items-center justify-center gap-2 py-2.5 px-5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors"
+          >
+            <RefreshCw className="w-4 h-4" />
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!unlocked) {
     return (
       <div className="min-h-[460px] flex items-center justify-center py-8 px-4">
@@ -236,12 +362,14 @@ export function AdminPanelView({
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mb-6 leading-relaxed">
             {configured
-              ? 'Enter your private admin passcode to access platform administration.'
+              ? passcodeSource === 'env'
+                ? 'Enter the ADMIN_PANEL_PASSCODE configured in your server secrets to access platform administration.'
+                : 'Enter your private admin passcode to access platform administration.'
               : 'No admin passcode is set yet. Create your private passcode once to lock the Admin Panel. It is hashed securely on the server and never stored in browser storage.'}
           </p>
 
           {authError && (
-            <div className="mb-4 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300">
+            <div className="mb-4 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
               {authError}
             </div>
           )}

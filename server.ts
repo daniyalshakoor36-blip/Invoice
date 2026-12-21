@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
@@ -13,7 +14,30 @@ const app = express();
 const PORT = Number(process.env.PORT || 3000);
 
 app.set('trust proxy', 1);
+
+// Prevent stale caching of API responses across proxies and browsers
+app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  next();
+});
+
 app.use(express.json({ limit: '512kb' }));
+
+// Return clean JSON error on malformed JSON request bodies
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (
+    req.path.startsWith('/api') &&
+    err &&
+    typeof err === 'object' &&
+    'status' in err &&
+    (err as { status?: number }).status === 400
+  ) {
+    res.status(400).json({ ok: false, error: 'Invalid JSON request payload.' });
+    return;
+  }
+  next(err);
+});
 
 // --- Server-side Admin Passcode Gate ---
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
@@ -22,6 +46,8 @@ const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 
 let claimedAdminHash: { salt: string; hash: string } | null = null;
+let cachedEnvSource: string | null = null;
+let cachedEnvHash: { salt: string; hash: string } | null = null;
 const activeAdminSessions = new Map<string, number>(); // tokenHash -> expiresAt
 const failedAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
 
@@ -32,16 +58,25 @@ function hashPasscode(passcode: string, salt?: string): { salt: string; hash: st
 }
 
 function safeEqualHex(a: string, b: string): boolean {
+  if (!/^[0-9a-f]+$/i.test(a) || !/^[0-9a-f]+$/i.test(b)) return false;
   const bufA = Buffer.from(a, 'hex');
   const bufB = Buffer.from(b, 'hex');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function safeEqualText(a: string, b: string): boolean {
-  const hashA = crypto.createHash('sha256').update(a).digest();
-  const hashB = crypto.createHash('sha256').update(b).digest();
-  return crypto.timingSafeEqual(hashA, hashB);
+function getEnvPasscodeHash(): { salt: string; hash: string } | null {
+  const raw = process.env.ADMIN_PANEL_PASSCODE?.trim() || '';
+  if (!raw) {
+    cachedEnvSource = null;
+    cachedEnvHash = null;
+    return null;
+  }
+  if (cachedEnvSource !== raw || !cachedEnvHash) {
+    cachedEnvSource = raw;
+    cachedEnvHash = hashPasscode(raw);
+  }
+  return cachedEnvHash;
 }
 
 function isEnvPasscodeSet(): boolean {
@@ -53,15 +88,27 @@ function isPasscodeConfigured(): boolean {
 }
 
 function verifyPasscode(candidate: string): boolean {
-  if (isEnvPasscodeSet()) {
-    return safeEqualText(candidate, process.env.ADMIN_PANEL_PASSCODE!.trim());
+  const envHash = getEnvPasscodeHash();
+  if (envHash) {
+    const computed = hashPasscode(candidate, envHash.salt);
+    return safeEqualHex(computed.hash, envHash.hash);
   }
   if (!claimedAdminHash) return false;
   const computed = hashPasscode(candidate, claimedAdminHash.salt);
   return safeEqualHex(computed.hash, claimedAdminHash.hash);
 }
 
+function cleanupExpiredSessions(): void {
+  const now = Date.now();
+  for (const [tokenHash, expiresAt] of activeAdminSessions.entries()) {
+    if (now > expiresAt) {
+      activeAdminSessions.delete(tokenHash);
+    }
+  }
+}
+
 function createAdminSessionToken(): string {
+  cleanupExpiredSessions();
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = crypto.createHmac('sha256', SESSION_SECRET).update(rawToken).digest('hex');
   activeAdminSessions.set(tokenHash, Date.now() + ADMIN_SESSION_TTL_MS);
@@ -112,11 +159,12 @@ function recordFailedAttempt(ip: string): void {
 }
 
 const passcodeBodySchema = z.object({
-  passcode: z.string().min(4, 'Passcode must be at least 4 characters.').max(128),
+  passcode: z.string().trim().min(4, 'Passcode must be at least 4 characters.').max(128, 'Passcode must be 128 characters or fewer.'),
 });
 
 app.get('/api/admin/status', (req: Request, res: Response) => {
   res.json({
+    ok: true,
     configured: isPasscodeConfigured(),
     source: isEnvPasscodeSet() ? 'env' : claimedAdminHash ? 'claimed' : 'none',
     unlocked: verifyAdminBearer(req),
@@ -124,62 +172,79 @@ app.get('/api/admin/status', (req: Request, res: Response) => {
 });
 
 app.post('/api/admin/claim', (req: Request, res: Response) => {
-  if (isPasscodeConfigured()) {
-    res.status(409).json({
-      ok: false,
-      error: 'Admin passcode is already configured and cannot be replaced here.',
-    });
-    return;
-  }
+  try {
+    if (isPasscodeConfigured()) {
+      res.status(409).json({
+        ok: false,
+        code: 'ALREADY_CONFIGURED',
+        error: 'An admin passcode is already configured. Please unlock the Admin Panel using your existing passcode.',
+      });
+      return;
+    }
 
-  const parsed = passcodeBodySchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({
-      ok: false,
-      error: parsed.error.issues[0]?.message || 'Invalid passcode.',
-    });
-    return;
-  }
+    const parsed = passcodeBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        ok: false,
+        error: parsed.error.issues[0]?.message || 'Invalid passcode.',
+      });
+      return;
+    }
 
-  claimedAdminHash = hashPasscode(parsed.data.passcode.trim());
-  const token = createAdminSessionToken();
-  res.json({ ok: true, token });
+    claimedAdminHash = hashPasscode(parsed.data.passcode);
+    const token = createAdminSessionToken();
+    res.status(201).json({ ok: true, token, source: 'claimed' });
+  } catch (err) {
+    console.error('Admin passcode claim error:', err instanceof Error ? err.message : err);
+    res.status(500).json({
+      ok: false,
+      error: 'Server error while saving admin passcode. Please try again.',
+    });
+  }
 });
 
 app.post('/api/admin/unlock', (req: Request, res: Response) => {
-  const ip = getClientIp(req);
-  if (isRateLimited(ip)) {
-    res.status(429).json({
+  try {
+    const ip = getClientIp(req);
+    if (isRateLimited(ip)) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many incorrect attempts. Please wait 10 minutes before trying again.',
+      });
+      return;
+    }
+
+    if (!isPasscodeConfigured()) {
+      res.status(400).json({
+        ok: false,
+        code: 'NOT_CONFIGURED',
+        error: 'Admin passcode has not been set yet.',
+      });
+      return;
+    }
+
+    const parsed = passcodeBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ ok: false, error: 'Please enter your admin passcode (at least 4 characters).' });
+      return;
+    }
+
+    if (!verifyPasscode(parsed.data.passcode)) {
+      recordFailedAttempt(ip);
+      res.status(401).json({ ok: false, error: 'Incorrect admin passcode.' });
+      return;
+    }
+
+    failedAttemptsByIp.delete(ip);
+    const token = createAdminSessionToken();
+    res.json({ ok: true, token });
+  } catch (err) {
+    console.error('Admin unlock error:', err instanceof Error ? err.message : err);
+    res.status(500).json({
       ok: false,
-      error: 'Too many incorrect attempts. Please wait 10 minutes before trying again.',
+      error: 'Server error while verifying passcode. Please try again.',
     });
-    return;
   }
-
-  if (!isPasscodeConfigured()) {
-    res.status(400).json({
-      ok: false,
-      code: 'NOT_CONFIGURED',
-      error: 'Admin passcode has not been set yet.',
-    });
-    return;
-  }
-
-  const parsed = passcodeBodySchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ ok: false, error: 'Please enter your admin passcode.' });
-    return;
-  }
-
-  if (!verifyPasscode(parsed.data.passcode.trim())) {
-    recordFailedAttempt(ip);
-    res.status(401).json({ ok: false, error: 'Incorrect admin passcode.' });
-    return;
-  }
-
-  failedAttemptsByIp.delete(ip);
-  const token = createAdminSessionToken();
-  res.json({ ok: true, token });
 });
 
 app.post('/api/admin/lock', (req: Request, res: Response) => {
@@ -321,6 +386,21 @@ app.post('/api/send-invoice-email', async (req: Request, res: Response) => {
 
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
+
+  // Ensure unknown /api routes always return JSON 404 instead of SPA index.html
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ ok: false, error: 'API endpoint not found.' });
+  });
+
+  // Global JSON error handler for /api routes
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api')) {
+      console.error('Unhandled API error:', err instanceof Error ? err.message : err);
+      res.status(500).json({ ok: false, error: 'Internal server error.' });
+      return;
+    }
+    next(err);
+  });
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

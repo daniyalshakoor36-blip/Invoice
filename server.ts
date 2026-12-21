@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
@@ -10,15 +11,61 @@ import { z } from 'zod';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function getCliArg(flag: string): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === flag && args[i + 1]) return args[i + 1];
+    if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1);
+  }
+  return undefined;
+}
+
 const app = express();
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(getCliArg('--port') || process.env.PORT || 3000);
+const HOST = getCliArg('--host') || process.env.HOST || '0.0.0.0';
+
+let configuredAppOrigin: string | null = null;
+if (process.env.APP_URL) {
+  try {
+    configuredAppOrigin = new URL(process.env.APP_URL).origin;
+  } catch {
+    configuredAppOrigin = null;
+  }
+}
 
 app.set('trust proxy', 1);
 
-// Prevent stale caching of API responses across proxies and browsers
-app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+function isAllowedOrigin(origin: string, req: Request): boolean {
+  if (configuredAppOrigin && origin === configuredAppOrigin) return true;
+  try {
+    const parsedOrigin = new URL(origin);
+    const reqHost = req.get('host');
+    if (reqHost && parsedOrigin.host === reqHost) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+// Prevent stale caching and handle CORS/preflight safely for /api routes
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.setHeader('Pragma', 'no-cache');
+
+  const origin = req.headers.origin;
+  if (typeof origin === 'string' && isAllowedOrigin(origin, req)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept');
+    res.setHeader('Access-Control-Max-Age', '600');
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
   next();
 });
 
@@ -27,7 +74,7 @@ app.use(express.json({ limit: '512kb' }));
 // Return clean JSON error on malformed JSON request bodies
 app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
   if (
-    req.path.startsWith('/api') &&
+    req.originalUrl.startsWith('/api') &&
     err &&
     typeof err === 'object' &&
     'status' in err &&
@@ -48,7 +95,7 @@ const LOCKOUT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 let claimedAdminHash: { salt: string; hash: string } | null = null;
 let cachedEnvSource: string | null = null;
 let cachedEnvHash: { salt: string; hash: string } | null = null;
-const activeAdminSessions = new Map<string, number>(); // tokenHash -> expiresAt
+const revokedSessionIds = new Map<string, number>(); // jti -> expiresAt
 const failedAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
 
 function hashPasscode(passcode: string, salt?: string): { salt: string; hash: string } {
@@ -98,36 +145,63 @@ function verifyPasscode(candidate: string): boolean {
   return safeEqualHex(computed.hash, claimedAdminHash.hash);
 }
 
-function cleanupExpiredSessions(): void {
+function cleanupExpiredRevocations(): void {
   const now = Date.now();
-  for (const [tokenHash, expiresAt] of activeAdminSessions.entries()) {
+  for (const [jti, expiresAt] of revokedSessionIds.entries()) {
     if (now > expiresAt) {
-      activeAdminSessions.delete(tokenHash);
+      revokedSessionIds.delete(jti);
     }
   }
 }
 
+interface AdminSessionPayload {
+  jti: string;
+  exp: number;
+}
+
+function signSessionPayload(payloadB64: string): string {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('hex');
+}
+
 function createAdminSessionToken(): string {
-  cleanupExpiredSessions();
-  const rawToken = crypto.randomBytes(32).toString('base64url');
-  const tokenHash = crypto.createHmac('sha256', SESSION_SECRET).update(rawToken).digest('hex');
-  activeAdminSessions.set(tokenHash, Date.now() + ADMIN_SESSION_TTL_MS);
-  return rawToken;
+  cleanupExpiredRevocations();
+  const payload: AdminSessionPayload = {
+    jti: crypto.randomBytes(16).toString('hex'),
+    exp: Date.now() + ADMIN_SESSION_TTL_MS,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = signSessionPayload(payloadB64);
+  return `${payloadB64}.${sig}`;
+}
+
+function parseAdminToken(rawToken: string): AdminSessionPayload | null {
+  const parts = rawToken.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, providedSig] = parts;
+  if (!payloadB64 || !providedSig) return null;
+  const expectedSig = signSessionPayload(payloadB64);
+  if (!safeEqualHex(providedSig, expectedSig)) return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Partial<AdminSessionPayload>;
+    if (typeof decoded.jti !== 'string' || typeof decoded.exp !== 'number') return null;
+    if (Date.now() > decoded.exp) return null;
+    if (revokedSessionIds.has(decoded.jti)) return null;
+    return { jti: decoded.jti, exp: decoded.exp };
+  } catch {
+    return null;
+  }
+}
+
+function extractBearerToken(req: Request): string {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) return '';
+  return authHeader.slice(7).trim();
 }
 
 function verifyAdminBearer(req: Request): boolean {
-  const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) return false;
-  const rawToken = authHeader.slice(7).trim();
+  const rawToken = extractBearerToken(req);
   if (!rawToken) return false;
-  const tokenHash = crypto.createHmac('sha256', SESSION_SECRET).update(rawToken).digest('hex');
-  const expiresAt = activeAdminSessions.get(tokenHash);
-  if (!expiresAt) return false;
-  if (Date.now() > expiresAt) {
-    activeAdminSessions.delete(tokenHash);
-    return false;
-  }
-  return true;
+  return parseAdminToken(rawToken) !== null;
 }
 
 function getClientIp(req: Request): string {
@@ -162,16 +236,25 @@ const passcodeBodySchema = z.object({
   passcode: z.string().trim().min(4, 'Passcode must be at least 4 characters.').max(128, 'Passcode must be 128 characters or fewer.'),
 });
 
-app.get('/api/admin/status', (req: Request, res: Response) => {
+function handleAdminStatus(req: Request, res: Response): void {
   res.json({
     ok: true,
     configured: isPasscodeConfigured(),
     source: isEnvPasscodeSet() ? 'env' : claimedAdminHash ? 'claimed' : 'none',
     unlocked: verifyAdminBearer(req),
   });
-});
+}
 
-app.post('/api/admin/claim', (req: Request, res: Response) => {
+function handleAdminVerify(req: Request, res: Response): void {
+  const valid = verifyAdminBearer(req);
+  if (!valid) {
+    res.status(401).json({ ok: false, unlocked: false, error: 'Admin session is invalid or expired.' });
+    return;
+  }
+  res.json({ ok: true, unlocked: true });
+}
+
+function handleAdminClaim(req: Request, res: Response): void {
   try {
     if (isPasscodeConfigured()) {
       res.status(409).json({
@@ -201,9 +284,9 @@ app.post('/api/admin/claim', (req: Request, res: Response) => {
       error: 'Server error while saving admin passcode. Please try again.',
     });
   }
-});
+}
 
-app.post('/api/admin/unlock', (req: Request, res: Response) => {
+function handleAdminUnlock(req: Request, res: Response): void {
   try {
     const ip = getClientIp(req);
     if (isRateLimited(ip)) {
@@ -245,17 +328,28 @@ app.post('/api/admin/unlock', (req: Request, res: Response) => {
       error: 'Server error while verifying passcode. Please try again.',
     });
   }
-});
+}
 
-app.post('/api/admin/lock', (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization || '';
-  if (authHeader.startsWith('Bearer ')) {
-    const rawToken = authHeader.slice(7).trim();
-    const tokenHash = crypto.createHmac('sha256', SESSION_SECRET).update(rawToken).digest('hex');
-    activeAdminSessions.delete(tokenHash);
+function handleAdminLock(req: Request, res: Response): void {
+  const rawToken = extractBearerToken(req);
+  if (rawToken) {
+    const payload = parseAdminToken(rawToken);
+    if (payload) {
+      revokedSessionIds.set(payload.jti, payload.exp);
+      cleanupExpiredRevocations();
+    }
   }
   res.json({ ok: true });
-});
+}
+
+app.get('/api/admin/status', handleAdminStatus);
+app.get('/api/admin/verify', handleAdminVerify);
+app.post('/api/admin/claim', handleAdminClaim);
+app.post('/api/admin/setup', handleAdminClaim);
+app.post('/api/admin/unlock', handleAdminUnlock);
+app.post('/api/admin/login', handleAdminUnlock);
+app.post('/api/admin/lock', handleAdminLock);
+app.post('/api/admin/logout', handleAdminLock);
 
 function isSmtpConfigured(): boolean {
   return Boolean(
@@ -385,16 +479,23 @@ app.post('/api/send-invoice-email', async (req: Request, res: Response) => {
 });
 
 async function startServer() {
-  const isProd = process.env.NODE_ENV === 'production';
+  const distPath = path.resolve(__dirname, 'dist');
+  const distIndexPath = path.join(distPath, 'index.html');
+  const hasBuiltDist = fs.existsSync(distIndexPath);
+  const runningUnderTsx = process.argv.some((arg) => arg.includes('tsx'));
+  const isProd = process.env.NODE_ENV === 'production' || (hasBuiltDist && !runningUnderTsx);
 
   // Ensure unknown /api routes always return JSON 404 instead of SPA index.html
-  app.use('/api', (_req: Request, res: Response) => {
-    res.status(404).json({ ok: false, error: 'API endpoint not found.' });
+  app.use('/api', (req: Request, res: Response) => {
+    res.status(404).json({
+      ok: false,
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+    });
   });
 
   // Global JSON error handler for /api routes
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
-    if (req.path.startsWith('/api')) {
+    if (req.originalUrl.startsWith('/api')) {
       console.error('Unhandled API error:', err instanceof Error ? err.message : err);
       res.status(500).json({ ok: false, error: 'Internal server error.' });
       return;
@@ -409,16 +510,19 @@ async function startServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, 'dist');
+  } else if (hasBuiltDist) {
     app.use(express.static(distPath));
     app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(distIndexPath);
+    });
+  } else {
+    app.get('*', (_req: Request, res: Response) => {
+      res.status(503).send('Production build not found. Run npm run build before starting the server.');
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Invoicely Pro server running on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`Invoicely Pro server running on http://${HOST}:${PORT} (${isProd ? 'production' : 'development'})`);
   });
 }
 

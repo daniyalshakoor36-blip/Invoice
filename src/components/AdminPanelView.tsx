@@ -33,6 +33,28 @@ interface ApiResult<T = Record<string, unknown>> {
   error: string | null;
 }
 
+function extractApiError(parsed: unknown, url: string, status: number): string {
+  if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.error === 'string' && obj.error.trim()) {
+      return obj.error.trim();
+    }
+    if (obj.error && typeof obj.error === 'object') {
+      const nested = (obj.error as Record<string, unknown>).message;
+      if (typeof nested === 'string' && nested.trim()) {
+        return nested.trim();
+      }
+    }
+    if (typeof obj.message === 'string' && obj.message.trim()) {
+      return obj.message.trim();
+    }
+    if (typeof obj.detail === 'string' && obj.detail.trim()) {
+      return obj.detail.trim();
+    }
+  }
+  return `Endpoint ${url} returned HTTP ${status}. Ensure the latest backend server is deployed and running.`;
+}
+
 async function safeJsonRequest<T = Record<string, unknown>>(
   url: string,
   init?: RequestInit
@@ -82,20 +104,15 @@ async function safeJsonRequest<T = Record<string, unknown>>(
       ok: false,
       status: res.status,
       data: null,
-      error: `Unexpected server response (HTTP ${res.status}). Please try again.`,
+      error: `Unexpected server response from ${url} (HTTP ${res.status}). Please try again.`,
     };
   }
 
-  const maybeError = (parsed as { error?: unknown }).error;
   return {
     ok: res.ok,
     status: res.status,
     data: parsed,
-    error: !res.ok
-      ? typeof maybeError === 'string' && maybeError.trim()
-        ? maybeError
-        : `Request failed (HTTP ${res.status}).`
-      : null,
+    error: !res.ok ? extractApiError(parsed, url, res.status) : null,
   };
 }
 
@@ -151,7 +168,9 @@ export function AdminPanelView({
 
   useEffect(() => {
     checkStatus();
-  }, [adminToken]);
+    // Run on initial mount only; claim/unlock/lock update local state directly
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const loadAll = async () => {
     setLoading(true);
